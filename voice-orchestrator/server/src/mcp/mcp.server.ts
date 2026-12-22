@@ -1,5 +1,5 @@
-import { Server } from '@modelcontextprotocol/sdk/server';
-import { ListToolsRequestSchema, CallToolRequestSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { ListToolsRequestSchema, CallToolRequestSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type { McpKeyContext, McpToolDef } from './mcp.types';
 import { ToolExecutor, type ExecutionContext } from '../tools/tool.executor';

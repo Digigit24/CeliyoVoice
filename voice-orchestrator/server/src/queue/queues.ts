@@ -36,6 +36,12 @@ export const toolQueue = new Queue<ToolJobData, void, string>('tool-queue', queu
 /** Provider webhook processing queue */
 export const webhookQueue = new Queue<WebhookJobData, void, string>('webhook-queue', queueOpts);
 
+/** Call and campaign changes to send to DigiCRM */
+export const digicrmEventQueue = new Queue<DigicrmEventJobData, void, string>('digicrm-event-queue', queueOpts);
+
+/** Periodic check of calls and campaigns that have not finished */
+export const reconcileQueue = new Queue('reconcile-queue', queueOpts);
+
 // ── Job data interfaces ───────────────────────────────────────────────────────
 
 export interface CallJobData {
@@ -57,7 +63,14 @@ export interface ToolJobData {
   providerCallId: string;
 }
 
+export interface DigicrmEventJobData {
+  kind: 'call' | 'campaign';
+  id: string;
+}
+
 export interface WebhookJobData {
   webhookEventId: string;
   provider: string;
+  /** Set only when the webhook arrived on a tenant's own secret URL. */
+  verifiedTenantId?: string;
 }

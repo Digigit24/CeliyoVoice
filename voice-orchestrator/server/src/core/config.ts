@@ -77,10 +77,19 @@ export const config = {
     timeoutMs: env.SMARTHR_WEBHOOK_TIMEOUT_MS,
   },
 
+  publicBaseUrl: env.PUBLIC_BASE_URL.replace(/\/$/, ''),
+
+  digicrm: {
+    serviceSecret: env.DIGICRM_SERVICE_SECRET,
+    webhookUrl: env.DIGICRM_WEBHOOK_URL,
+    timeoutMs: 15_000,
+  },
+
   rateLimit: {
     windowMs: 60 * 1000, // 1 minute
     defaultMax: 100,
     superAdminMax: 500,
+    serviceMax: 600,
   },
 
   tenantDb: {

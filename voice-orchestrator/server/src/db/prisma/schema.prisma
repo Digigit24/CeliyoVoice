@@ -28,6 +28,14 @@ enum CallStatus {
   CANCELLED
 }
 
+enum CampaignStatus {
+  DRAFT
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
 enum HttpMethod {
   GET
   POST
@@ -201,6 +209,7 @@ model Agent {
   updatedAt          DateTime      @updatedAt
 
   calls           Call[]
+  callCampaigns   CallCampaign[]
   postCallActions PostCallAction[]
   conversations   Conversation[]
   agentTools      AgentTool[]
@@ -231,6 +240,20 @@ model Call {
   sentiment          String?
   extractedVariables Json?         @map("extracted_variables")
   cost               Decimal?      @db.Decimal(10, 6)
+  /// Which product asked for this call. Null = this service's own API (SmartHR); "digicrm" = DigiCRM.
+  source             String?
+  /// The caller's own id for this call. Unique per tenant and source, so a repeated request never dials twice.
+  externalRef        String?       @map("external_ref")
+  campaignId         String?       @map("campaign_id")
+  /// answered | voicemail | no_answer | busy | failed | cancelled | skipped
+  outcome            String?
+  failureReason      String?       @map("failure_reason")
+  fromNumber         String?       @map("from_number")
+  /// Provider's id of the finished call (its call log), as opposed to the dispatch request.
+  providerLogId      String?       @map("provider_log_id")
+  /// Provider's id of this contact inside a campaign.
+  providerLineId     String?       @map("provider_line_id")
+  attempts           Int           @default(0)
   /// Array of { toolId, toolName, result } objects.
   toolsUsed          Json          @default("[]")
   metadata           Json?
@@ -240,13 +263,49 @@ model Call {
   updatedAt          DateTime      @updatedAt
 
   agent              Agent              @relation(fields: [agentId], references: [id])
+  campaign           CallCampaign?      @relation(fields: [campaignId], references: [id])
   events             CallEvent[]
   webhookEvents      WebhookEvent[]
   postCallExecutions PostCallExecution[]
 
   @@index([tenantId, status])
+  @@unique([tenantId, source, externalRef])
   @@index([tenantId, agentId])
+  @@index([campaignId, status])
+  @@index([source, updatedAt])
   @@map("calls")
+}
+
+/// A list of contacts an agent calls one after another, run by the provider's own bulk dialler.
+/// Each contact is a Call row with campaignId set.
+model CallCampaign {
+  id                 String         @id @default(uuid())
+  tenantId           String         @map("tenant_id")
+  ownerUserId        String         @map("owner_user_id")
+  agentId            String         @map("agent_id")
+  provider           VoiceProvider
+  source             String
+  externalRef        String         @map("external_ref")
+  name               String
+  fromNumberId       String         @map("from_number_id")
+  providerCampaignId String?        @map("provider_campaign_id")
+  status             CampaignStatus @default(DRAFT)
+  /// { start, stop, timezone } — hours as decimals
+  callingHours       Json           @map("calling_hours")
+  concurrency        Int            @default(1)
+  error              String?
+  startedAt          DateTime?      @map("started_at")
+  completedAt        DateTime?      @map("completed_at")
+  lastSyncedAt       DateTime?      @map("last_synced_at")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+
+  agent Agent  @relation(fields: [agentId], references: [id])
+  calls Call[]
+
+  @@unique([tenantId, source, externalRef])
+  @@index([status])
+  @@map("call_campaigns")
 }
 
 /// HTTP tool that can be invoked by an agent during a call or chat.

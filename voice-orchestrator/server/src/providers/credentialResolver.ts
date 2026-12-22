@@ -51,7 +51,6 @@ export async function resolveCredentials(
           source: 'database',
           rawStoredUrl: rawUrl ?? '(null — using default)',
           resolvedUrl: apiUrl,
-          keyPrefix: apiKey.slice(0, 8) + '...',
         },
         `credentialResolver: using DB credential for ${provider}`,
       );
@@ -94,7 +93,6 @@ export async function resolveCredentials(
         source: 'env',
         resolvedUrl: envApiUrl,
         envVar: provider === 'OMNIDIM' ? 'OMNIDIM_API_URL' : 'BOLNA_API_URL',
-        keyPrefix: envApiKey.slice(0, 8) + '...',
       },
       `credentialResolver: using env credential for ${provider}`,
     );

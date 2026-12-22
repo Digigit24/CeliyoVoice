@@ -37,12 +37,16 @@ export async function ingestWebhook(
   payload: Record<string, unknown>,
   headers: Record<string, string>,
   rawBody: string,
+  /** The tenant whose secret URL received this. The URL itself is the proof, so no signature is needed. */
+  verifiedTenantId?: string,
 ): Promise<WebhookIngestResult> {
   // Check if signature verification is configured for this provider
-  const providerConfig = await defaultPrismaClient.providerConfig.findUnique({
-    where: { provider },
-    select: { webhookSecret: true },
-  });
+  const providerConfig = verifiedTenantId
+    ? null
+    : await defaultPrismaClient.providerConfig.findUnique({
+        where: { provider },
+        select: { webhookSecret: true },
+      });
 
   if (providerConfig?.webhookSecret) {
     const sigHeader =
@@ -93,6 +97,7 @@ export async function ingestWebhook(
   const webhookEvent = await defaultPrismaClient.webhookEvent.create({
     data: {
       provider,
+      tenantId: verifiedTenantId,
       eventType,
       providerCallId,
       rawPayload: payload as import('@prisma/client').Prisma.InputJsonValue,
@@ -103,7 +108,7 @@ export async function ingestWebhook(
   // Queue for async processing — do not await
   await webhookQueue.add(
     'process-webhook' as string,
-    { webhookEventId: webhookEvent.id, provider },
+    { webhookEventId: webhookEvent.id, provider, ...(verifiedTenantId ? { verifiedTenantId } : {}) },
     { attempts: 3, backoff: { type: 'exponential', delay: 1000 } },
   );
 

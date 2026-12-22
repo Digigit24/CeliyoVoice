@@ -23,9 +23,7 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
-      "@modelcontextprotocol/sdk/server": ["../../node_modules/@modelcontextprotocol/sdk/dist/cjs/server"],
-      "@modelcontextprotocol/sdk/server/sse": ["../../node_modules/@modelcontextprotocol/sdk/dist/cjs/server/sse"],
-      "@modelcontextprotocol/sdk/types": ["../../node_modules/@modelcontextprotocol/sdk/dist/cjs/types"]
+      "@modelcontextprotocol/sdk/*": ["../../node_modules/@modelcontextprotocol/sdk/dist/cjs/*"]
     }
   },
   "include": ["src/**/*", "src/types/**/*.d.ts"],

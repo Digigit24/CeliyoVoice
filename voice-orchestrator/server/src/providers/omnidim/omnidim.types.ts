@@ -1,68 +1,5 @@
 // ── Omnidim REST API request/response types ───────────────────────────────────
 
-export interface OmnidimCreateAgentRequest {
-  name: string;
-  language: string;
-  voice: string;
-  system_prompt: string;
-  knowledgebase_id?: string;
-  tools?: string[];
-  workflow_id?: string;
-  max_concurrent_calls?: number;
-  metadata?: Record<string, unknown>;
-}
-
-export interface OmnidimUpdateAgentRequest {
-  name?: string;
-  language?: string;
-  voice?: string;
-  system_prompt?: string;
-  knowledgebase_id?: string;
-  tools?: string[];
-  max_concurrent_calls?: number;
-  metadata?: Record<string, unknown>;
-}
-
-export interface OmnidimAgentResponse {
-  id: string;
-  name: string;
-  language: string;
-  voice: string;
-  system_prompt: string;
-  knowledgebase_id?: string;
-  tools: string[];
-  max_concurrent_calls: number;
-  is_active: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface OmnidimStartCallRequest {
-  agent_id: string;
-  to_number: string;
-  /** Our internal reference for webhook correlation */
-  reference_id?: string;
-  metadata?: Record<string, unknown>;
-}
-
-export interface OmnidimCallResponse {
-  call_id: string;
-  status: string;
-  agent_id: string;
-  to_number: string;
-  reference_id?: string;
-  created_at: string;
-}
-
-export interface OmnidimCallStatusResponse {
-  call_id: string;
-  status: 'queued' | 'ringing' | 'in-progress' | 'completed' | 'failed' | 'cancelled';
-  duration?: number;
-  recording_url?: string;
-  transcript?: string;
-  ended_at?: string;
-}
-
 export interface OmnidimWebhookPayload {
   event: string;
   call_id: string;
@@ -94,6 +31,8 @@ export interface OmnidimDispatchCallPayload {
   to_number: string;
   from_number_id?: string | number;
   call_context?: Record<string, unknown>;
+  /** Echoed back in the post-call webhook; never shown to the agent. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface OmnidimDispatchCallResponse {
@@ -358,3 +297,91 @@ export interface OmnidimAgentListResponse {
 
 /** Payload for creating a full agent via POST /agents/create */
 export type OmnidimCreateAgentPayload = Omit<OmnidimFullAgent, 'id' | 'created_at' | 'updated_at'>;
+
+// ── Post-call actions, phone numbers, bulk calls ─────────────────────────────
+
+export interface OmnidimPostCallActionEntry {
+  id?: number | string;
+  type?: string;
+  url?: string;
+  [key: string]: unknown;
+}
+
+export interface OmnidimPostCallActionList {
+  actions?: OmnidimPostCallActionEntry[];
+  applies_after_publish?: boolean;
+}
+
+export interface OmnidimPostCallActionResult {
+  action?: OmnidimPostCallActionEntry;
+  /** True when the agent is published: the change is live only after the next publish. */
+  applies_after_publish?: boolean;
+}
+
+export interface OmnidimSipImportPayload {
+  phone_number: string;
+  sip_host: string;
+  sip_trunk_name: string;
+  name?: string;
+  sip_port?: number;
+  sip_username?: string;
+  sip_password?: string;
+  sip_dial_prefix?: string;
+  sip_strip_country_code?: boolean;
+  sip_strip_plus?: boolean;
+}
+
+export interface OmnidimBulkCallPayload {
+  name: string;
+  phone_number_id: number;
+  bot_id: number;
+  contact_list: Array<{ phone_number: string; [key: string]: unknown }>;
+  timezone: string;
+  is_scheduled: false;
+  concurrent_call_limit?: number;
+  skip_known_invalid_numbers?: boolean;
+  enabled_reschedule_call?: boolean;
+  retry_config?: {
+    auto_retry: boolean;
+    auto_retry_schedule: 'immediately' | 'next_day' | 'scheduled_time';
+    retry_schedule_days?: number;
+    retry_schedule_hours?: number;
+    retry_limit: number;
+  };
+}
+
+export interface OmnidimBulkContact {
+  to_number: string;
+  custom_variables?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface OmnidimAddContactsResponse {
+  added?: Array<{ line_id?: number | string; to_number?: string }>;
+  rejected?: Array<{ index?: number; reason?: string }>;
+  [key: string]: unknown;
+}
+
+export interface OmnidimBulkLine {
+  id?: number | string;
+  to_number?: string;
+  call_status?: string;
+  failed_reason?: string | false | null;
+  metadata?: Record<string, unknown> | string | false | null;
+  retry_attempt?: number;
+  call?: {
+    recording_id?: number | string;
+    duration_seconds?: number;
+    recording_url?: string | false;
+    sentiment_score?: string | false;
+    extracted_variables?: Record<string, unknown> | false;
+    is_voicemail?: boolean;
+  } | null;
+  [key: string]: unknown;
+}
+
+export interface OmnidimBulkLinesResponse {
+  records?: OmnidimBulkLine[];
+  next_cursor?: string | null;
+  [key: string]: unknown;
+}

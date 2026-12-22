@@ -74,13 +74,14 @@ export class CallService {
         const svc = new OmnidimService(creds.apiKey, creds.apiUrl);
 
         const dispatchPayload = {
+          metadata: { celiyo_call_id: call.id },
           agent_id: Number(agent.providerAgentId),
           to_number: input.phone,
           ...(input.fromNumberId !== undefined ? { from_number_id: input.fromNumberId } : {}),
           ...(input.callContext ? { call_context: input.callContext } : {}),
         };
 
-        logger.info({ tenantId, callId: call.id, dispatchPayload }, 'Dispatching call to Omnidim');
+        logger.info({ tenantId, callId: call.id, agentId: agent.id }, 'Dispatching call to Omnidim');
         const response = await svc.dispatchCall(dispatchPayload);
 
         // Store provider call ID from response. Omnidim returns `requestId`
@@ -241,12 +242,10 @@ export class CallService {
 
     // Try to end the call via provider
     if (call.providerCallId) {
-      try {
-        const adapter = await getProvider(call.provider, tenantId, this.prisma);
-        await adapter.endCall(call.providerCallId);
-      } catch (err) {
-        logger.warn({ err, callId: id }, 'Failed to end call via provider');
-      }
+      // If the provider cannot end it, the person is still on the phone: say so instead of
+      // recording the call as cancelled.
+      const adapter = await getProvider(call.provider, tenantId, this.prisma);
+      await adapter.endCall(call.providerCallId);
     }
 
     return this.prisma.call.update({

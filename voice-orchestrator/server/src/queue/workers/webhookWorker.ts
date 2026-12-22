@@ -9,13 +9,14 @@ import { VoiceEventType } from '../../events/eventTypes';
 import { logger } from '../../utils/logger';
 import type { NormalizedWebhookEvent } from '../../providers/interfaces/voiceProvider.interface';
 import { PostCallService } from '../../postCall/postCall.service';
+import { ServiceCallService } from '../../service/serviceCall.service';
 import { forwardToSmartHR } from '../../webhooks/smarthr.forwarder';
 
 export function startWebhookWorker(): Worker<WebhookJobData, void, string> {
   const worker = new Worker<WebhookJobData, void, string>(
     'webhook-queue',
     async (job) => {
-      const { webhookEventId, provider } = job.data;
+      const { webhookEventId, provider, verifiedTenantId } = job.data;
       const log = logger.child({ webhookEventId, provider, jobId: job.id });
 
       await defaultPrismaClient.webhookEvent.update({
@@ -33,6 +34,20 @@ export function startWebhookWorker(): Worker<WebhookJobData, void, string> {
       }
 
       try {
+        // DigiCRM calls: matched inside the tenant only, and never sent to SmartHR.
+        if (verifiedTenantId) {
+          const matched = await new ServiceCallService(defaultPrismaClient).handleWebhook(
+            verifiedTenantId,
+            webhookEvent.rawPayload as Record<string, unknown>,
+          );
+          await defaultPrismaClient.webhookEvent.update({
+            where: { id: webhookEventId },
+            data: { callId: matched?.id, status: WebhookEventStatus.PROCESSED },
+          });
+          log.info({ callId: matched?.id ?? null }, 'DigiCRM webhook processed');
+          return;
+        }
+
         // Use a dummy tenantId for normalization (no DB lookup needed)
         const adapter = await getProvider(
           provider as import('@prisma/client').VoiceProvider,
@@ -47,12 +62,16 @@ export function startWebhookWorker(): Worker<WebhookJobData, void, string> {
 
         // Resolve the call by internalCallId or providerCallId
         let call = normalized.internalCallId
-          ? await defaultPrismaClient.call.findUnique({ where: { id: normalized.internalCallId } })
+          ? await defaultPrismaClient.call.findFirst({ where: { id: normalized.internalCallId, source: null } })
           : null;
 
         if (!call && normalized.providerCallId) {
           call = await defaultPrismaClient.call.findFirst({
-            where: { providerCallId: normalized.providerCallId },
+            where: {
+              providerCallId: normalized.providerCallId,
+              provider: provider as import('@prisma/client').VoiceProvider,
+              source: null,
+            },
           });
         }
 
@@ -76,6 +95,7 @@ export function startWebhookWorker(): Worker<WebhookJobData, void, string> {
         await postCallSvc.process(
           provider as import('@prisma/client').VoiceProvider,
           webhookEvent.rawPayload as Record<string, unknown>,
+          call,
         );
 
         if (!call || !tenantId) {
