@@ -56,7 +56,11 @@ export const normalizeOmnidimPostCall: PostCallNormalizer = (
       ? raw['call_duration_in_seconds']
       : typeof raw['duration'] === 'number'
         ? raw['duration']
-        : undefined;
+        : typeof raw['call_duration'] === 'number'
+          ? raw['call_duration']
+          : typeof raw['connected_seconds'] === 'number'
+            ? raw['connected_seconds']
+            : undefined;
 
   // recording_url may be relative — prefer the full internal_recording_url.
   // Omnidim sends `false` (boolean) on declined / no-answer calls for both

@@ -1,4 +1,4 @@
-import type { PrismaClient, PostCallAction } from '@prisma/client';
+import type { Call, PrismaClient, PostCallAction } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import axios from 'axios';
 import { z } from 'zod';
@@ -78,6 +78,8 @@ export class PostCallService {
   async process(
     provider: VoiceProvider,
     raw: Record<string, unknown>,
+    /** The call the webhook worker already matched, so both agree on one row. */
+    matchedCall?: Call | null,
   ): Promise<void> {
     const data = this.normalizePayload(provider, raw);
     if (!data) {
@@ -88,14 +90,12 @@ export class PostCallService {
     logger.info({ provider, providerCallId: data.providerCallId, agentName: data.agentName }, 'Processing post-call event');
 
     // ── Step 1: find the Call record ─────────────────────────────────────────
-    const call = await this.findCall(data);
+    const call = matchedCall ?? (await this.findCall(data));
 
     if (!call) {
       logger.warn({ provider, providerCallId: data.providerCallId }, 'PostCall: no matching call found — data logged but actions skipped');
       return;
     }
-
-    const tenantId = call.tenantId;
 
     // ── Step 2: update Call with post-call data ───────────────────────────────
     // Defensive coercion: providers occasionally send a bool (e.g. Omnidim
@@ -149,8 +149,13 @@ export class PostCallService {
     });
 
     // ── Step 3: find the agent and execute configured actions ─────────────────
+    await this.runActions(call, data);
+  }
+
+  /** Runs every enabled post-call action configured on the call's agent. */
+  async runActions(call: Call, data: NormalizedPostCallData): Promise<void> {
     const actions = await this.prisma.postCallAction.findMany({
-      where: { agentId: call.agentId, tenantId, isEnabled: true },
+      where: { agentId: call.agentId, tenantId: call.tenantId, isEnabled: true },
     });
 
     if (actions.length === 0) return;
@@ -158,49 +163,52 @@ export class PostCallService {
     logger.info({ callId: call.id, actionCount: actions.length }, 'Executing post-call actions');
 
     await Promise.allSettled(
-      actions.map((action) => this.executeAction(action, call.id, tenantId, data)),
+      actions.map((action) => this.executeAction(action, call.id, call.tenantId, data)),
     );
   }
 
   // ── Call matching ─────────────────────────────────────────────────────────
 
-  private async findCall(data: NormalizedPostCallData) {
+  /**
+   * Finds the call a payload belongs to. This path serves the shared webhook URL, whose
+   * sender is not tied to a tenant, so a guess is only accepted when it is unambiguous:
+   * exactly one agent in the whole database matches, and the call has not ended yet.
+   * Calls started from DigiCRM are never matched here (they use a per-tenant URL).
+   */
+  private async findCall(data: NormalizedPostCallData): Promise<Call | null> {
     // 1st: match by providerCallId (most reliable)
     if (data.providerCallId) {
       const call = await this.prisma.call.findFirst({
-        where: { providerCallId: data.providerCallId },
+        where: { providerCallId: data.providerCallId, provider: data.provider, source: null },
       });
       if (call) return call;
     }
 
-    // 2nd: match by agent providerAgentId + phone number (most recent)
-    if (data.agentProviderAgentId && data.toNumber) {
-      const agent = await this.prisma.agent.findFirst({
-        where: { providerAgentId: data.agentProviderAgentId },
-        select: { id: true },
-      });
-      if (agent) {
-        const call = await this.prisma.call.findFirst({
-          where: { agentId: agent.id, phone: data.toNumber },
-          orderBy: { createdAt: 'desc' },
-        });
-        if (call) return call;
-      }
-    }
+    if (!data.toNumber) return null;
 
-    // 3rd: match by agent name + phone (last resort)
-    if (data.agentName && data.toNumber) {
-      const agent = await this.prisma.agent.findFirst({
-        where: { name: data.agentName },
+    // 2nd: provider agent id + phone. 3rd: agent name + phone.
+    const candidates: Prisma.AgentWhereInput[] = [];
+    if (data.agentProviderAgentId) candidates.push({ providerAgentId: data.agentProviderAgentId });
+    if (data.agentName) candidates.push({ name: data.agentName });
+
+    for (const where of candidates) {
+      const agents = await this.prisma.agent.findMany({
+        where: { ...where, provider: data.provider },
         select: { id: true },
+        take: 2,
       });
-      if (agent) {
-        const call = await this.prisma.call.findFirst({
-          where: { agentId: agent.id, phone: data.toNumber },
-          orderBy: { createdAt: 'desc' },
-        });
-        if (call) return call;
-      }
+      const [agent] = agents;
+      if (!agent || agents.length > 1) continue;
+      const call = await this.prisma.call.findFirst({
+        where: {
+          agentId: agent.id,
+          phone: data.toNumber,
+          source: null,
+          status: { notIn: ['COMPLETED', 'FAILED', 'CANCELLED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (call) return call;
     }
 
     return null;
@@ -367,8 +375,8 @@ export class PostCallService {
     if (!providerStatus) return undefined;
     const s = providerStatus.toLowerCase();
     if (s === 'completed') return 'COMPLETED';
-    if (s === 'failed' || s === 'busy' || s === 'no-answer') return 'FAILED';
-    if (s === 'cancelled') return 'CANCELLED';
+    if (['failed', 'busy', 'no-answer', 'no_answer', 'voicemail_detected'].includes(s)) return 'FAILED';
+    if (s === 'cancelled' || s === 'canceled') return 'CANCELLED';
     return undefined;
   }
 }

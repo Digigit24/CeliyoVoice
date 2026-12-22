@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse';
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { mcpAuth } from './mcp.auth';
 import { createMcpServer, resolveToolsForContext } from './mcp.server';
 import { defaultPrismaClient } from '../db/client';

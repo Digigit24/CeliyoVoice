@@ -8,6 +8,13 @@ import type {
   OmnidimDispatchCallResponse,
   OmnidimCallLogsResponse,
   OmnidimCallLogEntry,
+  OmnidimPostCallActionList,
+  OmnidimPostCallActionResult,
+  OmnidimSipImportPayload,
+  OmnidimBulkCallPayload,
+  OmnidimBulkContact,
+  OmnidimAddContactsResponse,
+  OmnidimBulkLinesResponse,
 } from './omnidim.types';
 
 // ── Custom errors ─────────────────────────────────────────────────────────────
@@ -24,6 +31,11 @@ export class ProviderApiError extends Error {
   constructor(
     readonly statusCode: number,
     message: string,
+    /**
+     * True when we cannot know whether the provider acted on the request (timeout,
+     * dropped connection, 5xx). A caller that spends money must not simply retry.
+     */
+    readonly ambiguous = false,
   ) {
     super(message);
     this.name = 'ProviderApiError';
@@ -45,7 +57,7 @@ export class OmnidimService {
     this.baseURL = apiUrl.replace(/\/$/, '');
 
     logger.info(
-      { provider: 'OMNIDIM', baseURL: this.baseURL, keyPrefix: apiKey.slice(0, 8) + '...' },
+      { provider: 'OMNIDIM', baseURL: this.baseURL },
       'OmnidimService: initialised with credentials',
     );
 
@@ -119,15 +131,23 @@ export class OmnidimService {
   private handleError(err: unknown, context: string): never {
     if (isAxiosError(err)) {
       const status = err.response?.status ?? 0;
+      const body = err.response?.data as
+        | { message?: unknown; error?: unknown; error_description?: unknown }
+        | undefined;
       const message =
-        (err.response?.data as { message?: string; error?: string })?.message ??
-        (err.response?.data as { message?: string; error?: string })?.error ??
-        err.message;
+        [body?.error_description, body?.message, body?.error].find(
+          (v): v is string => typeof v === 'string' && v.length > 0,
+        ) ?? err.message;
 
       if (status === 401) {
         throw new ProviderAuthError('Omnidim');
       }
-      throw new ProviderApiError(status >= 400 && status < 600 ? status : 502, message);
+      const refusedBeforeSending = ['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN'].includes(err.code ?? '');
+      throw new ProviderApiError(
+        status >= 400 && status < 600 ? status : 502,
+        message,
+        !refusedBeforeSending && (status === 0 || status >= 500),
+      );
     }
     // Network errors (ENOTFOUND, ECONNREFUSED, etc.) — wrap with URL context
     const networkMessage = err instanceof Error ? err.message : String(err);
@@ -227,6 +247,116 @@ export class OmnidimService {
       return data;
     } catch (err) {
       this.handleError(err, 'getCallLog');
+    }
+  }
+
+  // ── Post-call webhooks ──────────────────────────────────────────────────────
+
+  /** GET /agents/{agent_id}/post-call-actions */
+  async listPostCallActions(agentId: string): Promise<OmnidimPostCallActionList> {
+    return this.send('GET', `/agents/${encodeURIComponent(agentId)}/post-call-actions`);
+  }
+
+  /** POST /agents/{agent_id}/post-call-actions. Adds to the agent, never replaces its other actions. */
+  async createPostCallWebhook(agentId: string, url: string): Promise<OmnidimPostCallActionResult> {
+    return this.send('POST', `/agents/${encodeURIComponent(agentId)}/post-call-actions`, {
+      type: 'webhook',
+      url,
+      include: ['summary', 'extracted_variables', 'fullConversation', 'sentiment'],
+      trigger_call_statuses: ['completed', 'voicemail_detected', 'failed', 'no-answer', 'busy', 'canceled'],
+    });
+  }
+
+  // ── Phone numbers ───────────────────────────────────────────────────────────
+
+  /** GET /phone_number/list */
+  async listPhoneNumbers(page = 1, pageSize = 100): Promise<Record<string, unknown>> {
+    return this.send('GET', '/phone_number/list', undefined, { pageno: page, pagesize: pageSize });
+  }
+
+  /** POST /phone_number/import/sip. Connects a number the customer already owns. */
+  async importSipNumber(payload: OmnidimSipImportPayload): Promise<Record<string, unknown>> {
+    return this.send('POST', '/phone_number/import/sip', payload);
+  }
+
+  /** POST /phone_number/attach */
+  async attachPhoneNumber(
+    phoneNumberId: number,
+    agentId: number,
+    direction: 'inbound' | 'outbound',
+  ): Promise<Record<string, unknown>> {
+    return this.send('POST', '/phone_number/attach', {
+      phone_number_id: phoneNumberId,
+      agent_id: agentId,
+      direction,
+    });
+  }
+
+  // ── Bulk calls (campaigns) ──────────────────────────────────────────────────
+
+  /** POST /calls/bulk_call/create. Always a draft: nothing is dialled until startBulkCall. */
+  async createBulkCallDraft(payload: OmnidimBulkCallPayload): Promise<Record<string, unknown>> {
+    return this.send('POST', '/calls/bulk_call/create', { ...payload, save_as_draft: true });
+  }
+
+  /** POST /calls/bulk_call/{id}/add_contacts (at most 1000 per request) */
+  async addBulkCallContacts(
+    campaignId: string,
+    contacts: OmnidimBulkContact[],
+  ): Promise<OmnidimAddContactsResponse> {
+    return this.send('POST', `/calls/bulk_call/${campaignId}/add_contacts`, { contacts });
+  }
+
+  async startBulkCall(campaignId: string): Promise<Record<string, unknown>> {
+    return this.send('POST', `/calls/bulk_call/${campaignId}/start`, {});
+  }
+
+  async bulkCallAction(campaignId: string, action: 'pause' | 'resume'): Promise<Record<string, unknown>> {
+    return this.send('PUT', `/calls/bulk_call/${campaignId}`, { action });
+  }
+
+  async cancelBulkCall(campaignId: string): Promise<Record<string, unknown>> {
+    return this.send('DELETE', `/calls/bulk_call/${campaignId}`);
+  }
+
+  /** Daily calling hours. Times are hours as decimals (9.5 = 09:30). */
+  async setBulkCallHours(
+    campaignId: string,
+    hours: { start: number; stop: number; timezone: string },
+    startDaily = true,
+  ): Promise<Record<string, unknown>> {
+    return this.send('PUT', `/calls/bulk_call/${campaignId}/daily-time-control`, {
+      enable_daily_hard_stop: true,
+      enable_daily_auto_start: startDaily,
+      daily_start_time: hours.start,
+      daily_start_timezone: hours.timezone,
+      daily_stop_time: hours.stop,
+      daily_stop_timezone: hours.timezone,
+    });
+  }
+
+  async getBulkCallLiveStatus(campaignId: string): Promise<Record<string, unknown>> {
+    return this.send('GET', `/bulk-call/${campaignId}/live-status`);
+  }
+
+  async getBulkCallLines(campaignId: string, cursor?: string): Promise<OmnidimBulkLinesResponse> {
+    return this.send('GET', `/calls/bulk_call/${campaignId}/lines`, undefined, {
+      pagesize: 150,
+      ...(cursor ? { cursor } : {}),
+    });
+  }
+
+  private async send<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    url: string,
+    data?: unknown,
+    params?: Record<string, unknown>,
+  ): Promise<T> {
+    try {
+      const response = await this.http.request<T>({ method, url, data, params });
+      return response.data;
+    } catch (err) {
+      this.handleError(err, `${method} ${url}`);
     }
   }
 }

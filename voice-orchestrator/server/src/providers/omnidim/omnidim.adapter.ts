@@ -1,4 +1,3 @@
-import axios, { type AxiosInstance, isAxiosError } from 'axios';
 import type {
   IVoiceProvider,
   AgentCreatePayload,
@@ -10,89 +9,65 @@ import type {
   NormalizedWebhookEvent,
   ProviderCredentials,
 } from '../interfaces/voiceProvider.interface';
-import {
-  toOmnidimAgent,
-  toOmnidimAgentUpdate,
-  fromOmnidimAgent,
-  toOmnidimCall,
-  fromOmnidimCall,
-  fromOmnidimWebhook,
-} from './omnidim.mapper';
-import type {
-  OmnidimAgentResponse,
-  OmnidimCallResponse,
-  OmnidimCallStatusResponse,
-  OmnidimWebhookPayload,
-} from './omnidim.types';
-import { logger } from '../../utils/logger';
+import { fromOmnidimWebhook, toOmnidimAgent, toOmnidimAgentUpdate } from './omnidim.mapper';
+import { OmnidimService, ProviderApiError } from './omnidim.service';
+import type { OmnidimWebhookPayload } from './omnidim.types';
 
+/** IVoiceProvider on top of OmnidimService, which owns the HTTP calls and error handling. */
 export class OmnidimAdapter implements IVoiceProvider {
   readonly providerType = 'OMNIDIM' as const;
-  private readonly http: AxiosInstance;
+  private readonly api: OmnidimService;
 
   constructor(credentials: ProviderCredentials) {
-    this.http = axios.create({
-      baseURL: credentials.apiUrl.replace(/\/$/, ''),
-      headers: {
-        'Authorization': `Bearer ${credentials.apiKey}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      timeout: 30_000,
-    });
-
-    this.http.interceptors.response.use(
-      (r) => r,
-      (err: unknown) => {
-        if (isAxiosError(err)) {
-          const status = err.response?.status ?? 0;
-          const detail = (err.response?.data as { message?: string })?.message ?? err.message;
-          logger.warn({ status, detail, url: err.config?.url }, 'Omnidim API error');
-          const appError = new Error(`Omnidim API error (${status}): ${detail}`);
-          (appError as NodeJS.ErrnoException & { statusCode: number }).statusCode =
-            status >= 400 && status < 500 ? status : 502;
-          return Promise.reject(appError);
-        }
-        return Promise.reject(err);
-      },
-    );
+    this.api = new OmnidimService(credentials.apiKey, credentials.apiUrl);
   }
 
   async createAgent(payload: AgentCreatePayload): Promise<ProviderAgentResponse> {
-    const body = toOmnidimAgent(payload);
-    const { data } = await this.http.post<OmnidimAgentResponse>('/v1/agents', body);
-    return fromOmnidimAgent(data);
+    const agent = await this.api.createAgent(toOmnidimAgent(payload));
+    return { providerAgentId: String(agent.id), raw: agent as Record<string, unknown> };
   }
 
   async updateAgent(providerAgentId: string, payload: AgentUpdatePayload): Promise<void> {
-    const body = toOmnidimAgentUpdate(payload);
-    await this.http.put<OmnidimAgentResponse>(`/v1/agents/${providerAgentId}`, body);
+    await this.api.updateAgent(providerAgentId, toOmnidimAgentUpdate(payload));
   }
 
   async deleteAgent(providerAgentId: string): Promise<void> {
-    await this.http.delete(`/v1/agents/${providerAgentId}`);
+    await this.api.deleteAgent(providerAgentId);
   }
 
   async startCall(params: StartCallPayload): Promise<ProviderCallResponse> {
-    const body = toOmnidimCall(params);
-    const { data } = await this.http.post<OmnidimCallResponse>('/v1/calls', body);
-    return fromOmnidimCall(data);
-  }
-
-  async endCall(providerCallId: string): Promise<void> {
-    await this.http.post(`/v1/calls/${providerCallId}/end`);
-  }
-
-  async getCallStatus(providerCallId: string): Promise<CallStatusResponse> {
-    const { data } = await this.http.get<OmnidimCallStatusResponse>(
-      `/v1/calls/${providerCallId}`,
-    );
+    const response = await this.api.dispatchCall({
+      agent_id: Number(params.providerAgentId),
+      to_number: params.phone,
+      metadata: { ...params.metadata, celiyo_call_id: params.callId },
+    });
     return {
-      providerCallId: data.call_id,
-      status: data.status,
-      duration: data.duration,
-      recordingUrl: data.recording_url,
-      raw: data as unknown as Record<string, unknown>,
+      providerCallId: String(response.requestId ?? response.call_id ?? response.id ?? ''),
+      status: response.status ?? 'dispatched',
+      raw: response,
+    };
+  }
+
+  /** Omnidim has no documented way to hang up a live call through its API. */
+  async endCall(_providerCallId: string): Promise<void> {
+    throw new ProviderApiError(409, 'OmniDimension cannot end a call that has already been placed');
+  }
+
+  /** providerCallId is a dispatch request id, which Omnidim only exposes inside its call log. */
+  async getCallStatus(providerCallId: string): Promise<CallStatusResponse> {
+    const { call_log_data: logs = [] } = await this.api.getCallLogs({ pageno: 1, pagesize: 100 });
+    const log = logs.find((entry) => {
+      const request = entry['call_request_id'];
+      const id = request !== null && typeof request === 'object' ? (request as { id?: unknown }).id : request;
+      return String(id) === providerCallId;
+    });
+    if (!log) throw new ProviderApiError(404, 'Call not found in the OmniDimension call log');
+    return {
+      providerCallId,
+      status: log.call_status ?? 'unknown',
+      duration: log.call_duration_in_seconds,
+      recordingUrl: log.recording_url || undefined,
+      raw: log as Record<string, unknown>,
     };
   }
 

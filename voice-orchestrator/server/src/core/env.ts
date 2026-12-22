@@ -19,7 +19,7 @@ const envSchema = z.object({
 
   // Voice provider defaults (used if tenant has no custom credentials)
   OMNIDIM_API_URL: z.string().url().default('https://backend.omnidim.io/api/v1'),
-  OMNIDIM_API_KEY: z.string().min(1).default(''),
+  OMNIDIM_API_KEY: z.string().default(''),
   // Bolna is optional — the adapter is a stub (Phase 2)
   BOLNA_API_URL: z.string().url().default('https://api.bolna.ai'),
   BOLNA_API_KEY: z.string().default(''),
@@ -49,6 +49,14 @@ const envSchema = z.object({
   SMARTHR_WEBHOOK_STATUS_PATH: z.string().default('/webhooks/voice/call-status/'),
   SMARTHR_WEBHOOK_COMPLETED_PATH: z.string().default('/webhooks/voice/call-completed/'),
   SMARTHR_WEBHOOK_SECRET: z.string().default(''),
+  // Public https address of this service, used to build the webhook URL given to providers
+  PUBLIC_BASE_URL: z.string().url().or(z.literal('')).default(''),
+
+  // DigiCRM connection — one shared secret signs requests in both directions.
+  // Empty switches the /service/v1 API off.
+  DIGICRM_SERVICE_SECRET: z.string().min(32).or(z.literal('')).default(''),
+  DIGICRM_WEBHOOK_URL: z.string().url().or(z.literal('')).default(''),
+
   SMARTHR_WEBHOOK_TIMEOUT_MS: z.string().regex(/^\d+$/).transform(Number).default('10000'),
 });
 

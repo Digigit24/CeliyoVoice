@@ -1,67 +1,39 @@
 import type {
   AgentCreatePayload,
   AgentUpdatePayload,
-  ProviderAgentResponse,
-  ProviderCallResponse,
   NormalizedWebhookEvent,
-  StartCallPayload,
 } from '../interfaces/voiceProvider.interface';
-import type {
-  OmnidimCreateAgentRequest,
-  OmnidimUpdateAgentRequest,
-  OmnidimAgentResponse,
-  OmnidimCallResponse,
-  OmnidimWebhookPayload,
-} from './omnidim.types';
+import type { OmnidimContextBreakdown, OmnidimCreateAgentPayload, OmnidimWebhookPayload } from './omnidim.types';
 
-export function toOmnidimAgent(payload: AgentCreatePayload): OmnidimCreateAgentRequest {
+/**
+ * Omnidim keeps an agent's instructions as titled sections. Importing an agent joins them as
+ * "## title" blocks (agentImport.service.ts), so split on the same headings when sending them back.
+ */
+export function toContextBreakdown(systemPrompt: string): OmnidimContextBreakdown[] {
+  const parts = systemPrompt.split(/^## (.*)$/m);
+  const sections: OmnidimContextBreakdown[] = [];
+  const intro = parts[0]?.trim();
+  if (intro) sections.push({ title: 'Instructions', body: intro, is_enabled: true });
+  for (let i = 1; i < parts.length; i += 2) {
+    sections.push({ title: parts[i]?.trim() || 'Instructions', body: (parts[i + 1] ?? '').trim(), is_enabled: true });
+  }
+  return sections;
+}
+
+export function toOmnidimAgent(payload: AgentCreatePayload): OmnidimCreateAgentPayload {
   return {
     name: payload.name,
-    language: payload.voiceLanguage,
-    voice: payload.voiceModel,
-    system_prompt: payload.systemPrompt,
-    ...(payload.knowledgebaseId ? { knowledgebase_id: payload.knowledgebaseId } : {}),
-    ...(payload.tools?.length ? { tools: payload.tools } : {}),
-    ...(payload.workflowId ? { workflow_id: payload.workflowId } : {}),
-    ...(payload.maxConcurrentCalls ? { max_concurrent_calls: payload.maxConcurrentCalls } : {}),
-    ...(payload.metadata ? { metadata: payload.metadata } : {}),
+    context_breakdown: toContextBreakdown(payload.systemPrompt),
+    ...(payload.welcomeMessage ? { welcome_message: payload.welcomeMessage } : {}),
   };
 }
 
-export function toOmnidimAgentUpdate(payload: AgentUpdatePayload): OmnidimUpdateAgentRequest {
-  const out: OmnidimUpdateAgentRequest = {};
-  if (payload.name !== undefined) out.name = payload.name;
-  if (payload.voiceLanguage !== undefined) out.language = payload.voiceLanguage;
-  if (payload.voiceModel !== undefined) out.voice = payload.voiceModel;
-  if (payload.systemPrompt !== undefined) out.system_prompt = payload.systemPrompt;
-  if (payload.knowledgebaseId !== undefined) out.knowledgebase_id = payload.knowledgebaseId;
-  if (payload.tools !== undefined) out.tools = payload.tools;
-  if (payload.maxConcurrentCalls !== undefined) out.max_concurrent_calls = payload.maxConcurrentCalls;
-  if (payload.metadata !== undefined) out.metadata = payload.metadata;
-  return out;
-}
-
-export function fromOmnidimAgent(resp: OmnidimAgentResponse): ProviderAgentResponse {
+/** Voice and language are chosen in Omnidim's own editor and are not overwritten from here. */
+export function toOmnidimAgentUpdate(payload: AgentUpdatePayload): Partial<OmnidimCreateAgentPayload> {
   return {
-    providerAgentId: resp.id,
-    raw: resp as unknown as Record<string, unknown>,
-  };
-}
-
-export function toOmnidimCall(params: StartCallPayload): import('./omnidim.types').OmnidimStartCallRequest {
-  return {
-    agent_id: params.providerAgentId,
-    to_number: params.phone,
-    reference_id: params.callId,
-    ...(params.metadata ? { metadata: params.metadata } : {}),
-  };
-}
-
-export function fromOmnidimCall(resp: OmnidimCallResponse): ProviderCallResponse {
-  return {
-    providerCallId: resp.call_id,
-    status: resp.status,
-    raw: resp as unknown as Record<string, unknown>,
+    ...(payload.name !== undefined ? { name: payload.name } : {}),
+    ...(payload.systemPrompt !== undefined ? { context_breakdown: toContextBreakdown(payload.systemPrompt) } : {}),
+    ...(payload.welcomeMessage !== undefined ? { welcome_message: payload.welcomeMessage } : {}),
   };
 }
 
@@ -149,6 +121,8 @@ function normalizeOmnidimEvent(event: string | undefined, callStatus?: string): 
   // No event field — fall back to call_status from post-call shape.
   const s = callStatus?.toLowerCase();
   if (s === 'completed') return 'CALL_ENDED';
-  if (s === 'failed' || s === 'busy' || s === 'no-answer' || s === 'no_answer') return 'ERROR';
+  if (s && ['failed', 'busy', 'no-answer', 'no_answer', 'voicemail_detected', 'canceled', 'cancelled'].includes(s)) {
+    return 'ERROR';
+  }
   return 'UNKNOWN';
 }

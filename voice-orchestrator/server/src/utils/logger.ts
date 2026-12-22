@@ -9,7 +9,7 @@ const logsDir = path.resolve(process.cwd(), 'logs');
 fs.mkdirSync(logsDir, { recursive: true });
 
 export const logger = pino({
-  level: config.isDevelopment ? 'debug' : 'info',
+  level: config.env === 'test' ? 'silent' : config.isDevelopment ? 'debug' : 'info',
   transport: config.isDevelopment
     ? { target: 'pino-pretty', options: { colorize: true, translateTime: 'SYS:standard' } }
     : undefined,
@@ -39,7 +39,8 @@ export const httpLogger = pinoHttp({
   serializers: {
     req: (req) => ({
       method: req.method,
-      url: req.url,
+      // A tenant's webhook URL ends in its secret token
+      url: req.url.replace(/^(\/webhooks\/omnidim\/[^/]+\/)[^/?]+/, '$1[REDACTED]'),
       id: req.id,
     }),
     res: (res) => ({

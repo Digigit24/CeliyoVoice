@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "tsx watch --env-file=.env src/index.ts",
     "build": "tsc",
+    "test": "NODE_ENV=test node --import tsx --test --test-force-exit --test-concurrency=1 test/*.test.ts",
     "start": "node --env-file=.env dist/index.js",
     "db:generate": "prisma generate --schema=src/db/prisma/schema.prisma",
     "db:push": "prisma db push --schema=src/db/prisma/schema.prisma",

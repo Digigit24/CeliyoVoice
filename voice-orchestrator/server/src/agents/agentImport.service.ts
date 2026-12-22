@@ -95,7 +95,8 @@ function mapOmnidimToAgent(
     systemPrompt: systemPrompt || omnidimAgent.name,
     isActive: omnidimAgent.is_active ?? true,
     providerConfig: omnidimAgent as unknown as Prisma.InputJsonValue,
-    welcomeMessage: omnidimAgent.welcome_message ?? null,
+    // Omnidim sends `false` for an empty text field
+    welcomeMessage: typeof omnidimAgent.welcome_message === 'string' ? omnidimAgent.welcome_message : null,
     callType: omnidimAgent.bot_call_type ?? omnidimAgent.call_type ?? 'Incoming',
     tools: [] as Prisma.InputJsonValue,
     metadata: ({
@@ -286,7 +287,7 @@ export class AgentImportService {
       const resp = await svc.listAgents(1, 100);
       const bots = resp.bots ?? [];
       if (bots.length > 0) {
-        logger.info({ firstBotKeys: Object.keys(bots[0] as object), firstBot: bots[0] }, 'listRemoteAgents: sample bot structure from Omnidim');
+        logger.debug({ firstBotKeys: Object.keys(bots[0] as object) }, 'listRemoteAgents: sample bot structure from Omnidim');
       }
       remoteAgents = bots.map((a) => ({
         id: String(a.id),

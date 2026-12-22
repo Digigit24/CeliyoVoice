@@ -8,6 +8,7 @@ import { globalErrorHandler } from '../api/middleware/errorHandler';
 import { apiRouter } from '../api/routes/index';
 import { webhookRouter } from '../api/routes/webhooks.routes';
 import { mcpRouter } from '../mcp/mcp.routes';
+import { serviceRouter } from '../service/service.routes';
 import { jwtMiddleware } from '../common/jwtMiddleware';
 
 export function createApp(): Application {
@@ -55,6 +56,9 @@ export function createApp(): Application {
 
   // ── MCP endpoints (public — auth handled by mcp.auth.ts) ────────────────
   app.use('/mcp', mcpRouter);
+
+  // ── DigiCRM backend (public — signed service token checked by service.auth.ts)
+  app.use('/service/v1', serviceRouter);
 
   // ── JWT authentication (skips public paths internally) ────────────────────
   app.use(jwtMiddleware);

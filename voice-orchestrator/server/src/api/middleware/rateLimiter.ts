@@ -43,6 +43,7 @@ function createLimiter(max: number, prefix: string) {
 }
 
 export const tenantRateLimiter = createLimiter(config.rateLimit.defaultMax, 'tenant');
+export const serviceRateLimiter = createLimiter(config.rateLimit.serviceMax, 'service');
 export const superAdminRateLimiter = createLimiter(config.rateLimit.superAdminMax, 'superadmin');
 
 export { tenantRateLimiter as rateLimiter };
