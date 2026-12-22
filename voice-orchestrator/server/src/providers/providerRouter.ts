@@ -2,6 +2,7 @@ import type { PrismaClient, VoiceProvider } from '@prisma/client';
 import type { IVoiceProvider } from './interfaces/voiceProvider.interface';
 import { OmnidimAdapter } from './omnidim/omnidim.adapter';
 import { BolnaAdapter } from './bolna/bolna.adapter';
+import { createError } from '../api/middleware/errorHandler';
 import { decrypt } from '../utils/crypto';
 import { config } from '../core/config';
 import { logger } from '../utils/logger';
@@ -64,6 +65,8 @@ function createAdapter(
       return new OmnidimAdapter(credentials);
     case 'BOLNA':
       return new BolnaAdapter(credentials);
+    case 'SARVAM':
+      throw createError('Sarvam agents are managed in Sarvam and called from DigiCRM', 400, 'PROVIDER_NOT_SUPPORTED');
     default: {
       const _exhaustive: never = provider;
       throw new Error(`Unsupported provider: ${String(_exhaustive)}`);
@@ -77,6 +80,8 @@ function defaultApiKey(provider: VoiceProvider): string {
       return config.providers.omnidim.apiKey;
     case 'BOLNA':
       return config.providers.bolna.apiKey;
+    case 'SARVAM':
+      return '';
   }
 }
 
@@ -86,6 +91,8 @@ function defaultApiUrl(provider: VoiceProvider): string {
       return config.providers.omnidim.apiUrl;
     case 'BOLNA':
       return config.providers.bolna.apiUrl;
+    case 'SARVAM':
+      return config.providers.sarvam.apiUrl;
   }
 }
 

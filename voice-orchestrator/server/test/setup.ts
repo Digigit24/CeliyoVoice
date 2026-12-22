@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 
 /**
  * Tests need their own Postgres and Redis (TEST_DATABASE_URL, TEST_REDIS_URL). They never talk to
- * OmniDimension: OMNIDIM_API_URL points at the fake server below, so no test can place a paid call.
+ * OmniDimension or Sarvam: both API addresses point at the fake servers below, so no test can place a paid call.
  */
 export interface FakeRequest {
   method: string;
@@ -32,6 +32,10 @@ export class FakeServer {
       this.requests.push(request);
       const reply = this.respond(request);
       if (reply.hangUp) return void req.socket.destroy();
+      if (Buffer.isBuffer(reply.body)) {
+        res.writeHead(reply.status ?? 200, { 'content-type': 'audio/wav', 'content-length': reply.body.length });
+        return void res.end(reply.body);
+      }
       res.writeHead(reply.status ?? 200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(reply.body ?? {}));
     });
@@ -54,10 +58,12 @@ export class FakeServer {
 
 export const SECRET = 'test-service-secret-that-is-long-enough';
 
-export async function configure(): Promise<{ omnidim: FakeServer; crm: FakeServer }> {
+export async function configure(): Promise<{ omnidim: FakeServer; sarvam: FakeServer; crm: FakeServer }> {
   const omnidim = new FakeServer();
+  const sarvam = new FakeServer();
   const crm = new FakeServer();
   const omnidimUrl = await omnidim.listen();
+  const sarvamUrl = await sarvam.listen();
   const crmUrl = await crm.listen();
   crm.respond = () => ({ status: 200 });
   Object.assign(process.env, {
@@ -66,11 +72,12 @@ export async function configure(): Promise<{ omnidim: FakeServer; crm: FakeServe
     JWT_SECRET_KEY: 'test-jwt-secret-key-at-least-32-chars',
     ENCRYPTION_KEY: 'ab'.repeat(32),
     OMNIDIM_API_URL: `${omnidimUrl}/api/v1`,
+    SARVAM_API_URL: `${sarvamUrl}/api`,
     OMNIDIM_API_KEY: 'shared-env-key',
     PUBLIC_BASE_URL: 'https://voice.example.com',
     DIGICRM_SERVICE_SECRET: SECRET,
     DIGICRM_WEBHOOK_URL: `${crmUrl}/api/ai-calling/webhook/`,
     SMARTHR_WEBHOOK_SECRET: '',
   });
-  return { omnidim, crm };
+  return { omnidim, sarvam, crm };
 }

@@ -14,6 +14,8 @@ import { forwardToSmartHR, type SmartHRStatus, type SmartHRScore } from '../webh
 const POST_CALL_NORMALIZERS: Record<VoiceProvider, typeof normalizeOmnidimPostCall> = {
   OMNIDIM: normalizeOmnidimPostCall,
   BOLNA: normalizeBolnaPostCall,
+  // Sarvam only reports to a tenant's own webhook URL, handled in service/sarvamCalls.ts.
+  SARVAM: () => null,
 };
 
 // ── Input validation schemas ──────────────────────────────────────────────────

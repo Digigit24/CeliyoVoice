@@ -12,6 +12,8 @@ datasource db {
 enum VoiceProvider {
   OMNIDIM
   BOLNA
+  /// DigiCRM calls only. Its agents are built in Sarvam's own dashboard.
+  SARVAM
 }
 
 enum CallDirection {

@@ -39,6 +39,7 @@ export function startWebhookWorker(): Worker<WebhookJobData, void, string> {
           const matched = await new ServiceCallService(defaultPrismaClient).handleWebhook(
             verifiedTenantId,
             webhookEvent.rawPayload as Record<string, unknown>,
+            provider === 'SARVAM' ? 'SARVAM' : 'OMNIDIM',
           );
           await defaultPrismaClient.webhookEvent.update({
             where: { id: webhookEventId },

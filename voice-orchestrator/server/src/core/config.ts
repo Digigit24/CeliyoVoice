@@ -33,6 +33,9 @@ export const config = {
       apiUrl: env.BOLNA_API_URL,
       apiKey: env.BOLNA_API_KEY,
     },
+    sarvam: {
+      apiUrl: env.SARVAM_API_URL,
+    },
   },
 
   llm: {

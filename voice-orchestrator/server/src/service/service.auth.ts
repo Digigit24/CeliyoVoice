@@ -52,25 +52,28 @@ export function signEvent(secret: string, timestamp: number, rawBody: string): s
   return crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
 }
 
+/** Providers that report call results to a tenant's own webhook URL. */
+export type WebhookProvider = 'omnidim' | 'sarvam';
+
 /**
- * OmniDimension does not sign its webhooks, so each tenant gets its own unguessable URL.
+ * OmniDimension does not sign its webhooks and Sarvam only signs some, so each tenant gets its own unguessable URL.
  * The token is derived rather than stored: it needs no table and cannot get out of step.
  */
-export function webhookToken(tenantId: string): string {
+export function webhookToken(tenantId: string, provider: WebhookProvider = 'omnidim'): string {
   return crypto
     .createHmac('sha256', Buffer.from(config.encryption.key, 'hex'))
-    .update(`omnidim-webhook:${tenantId}`)
+    .update(`${provider}-webhook:${tenantId}`)
     .digest('hex');
 }
 
-export function isValidWebhookToken(tenantId: string, token: string): boolean {
-  const expected = Buffer.from(webhookToken(tenantId));
+export function isValidWebhookToken(tenantId: string, token: string, provider: WebhookProvider = 'omnidim'): boolean {
+  const expected = Buffer.from(webhookToken(tenantId, provider));
   const given = Buffer.from(token);
   return expected.length === given.length && crypto.timingSafeEqual(expected, given);
 }
 
 /** Null when PUBLIC_BASE_URL is not set: results then arrive only through the periodic check. */
-export function tenantWebhookUrl(tenantId: string): string | null {
+export function tenantWebhookUrl(tenantId: string, provider: WebhookProvider = 'omnidim'): string | null {
   if (!config.publicBaseUrl) return null;
-  return `${config.publicBaseUrl}/webhooks/omnidim/${tenantId}/${webhookToken(tenantId)}`;
+  return `${config.publicBaseUrl}/webhooks/${provider}/${tenantId}/${webhookToken(tenantId, provider)}`;
 }

@@ -23,6 +23,8 @@ const envSchema = z.object({
   // Bolna is optional — the adapter is a stub (Phase 2)
   BOLNA_API_URL: z.string().url().default('https://api.bolna.ai'),
   BOLNA_API_KEY: z.string().default(''),
+  // Sarvam keys always belong to a tenant, so there is no shared one here.
+  SARVAM_API_URL: z.string().url().default('https://apps.sarvam.ai/api'),
 
   // LLM provider fallback credentials (used if tenant has no custom LLM credentials)
   LLM_OPENAI_API_KEY: z.string().default(''),

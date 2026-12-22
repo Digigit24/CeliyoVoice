@@ -183,7 +183,7 @@ describe('connecting OmniDimension', () => {
   it('lists numbers and imports a SIP trunk', async () => {
     await connect();
     const numbers = await api('GET', '/service/v1/numbers');
-    assert.deepEqual(numbers.json.data[0], { id: '9', phone_number: '+912000000000', name: 'Office', provider: null, agent_name: null });
+    assert.deepEqual(numbers.json.data[0], { id: '9', phone_number: '+912000000000', name: 'Office', agent_name: null, provider: 'omnidim', carrier: null, connection_id: null });
 
     overrides = [[/^POST \/phone_number\/import\/sip$/, () => ({ body: { success: true, id: 12 } })]];
     const sip = { phone_number: '+918000000000', sip_host: 'sip.telecmi.example', sip_trunk_name: 'telecmi', sip_password: 'secret' };
@@ -234,6 +234,13 @@ describe('one call', () => {
     assert.equal(found.json.data.status, 'completed');
     assert.equal(found.json.data.duration_seconds, 12);
     assert.equal(found.json.data.failure_reason, null);
+  });
+
+  it('refuses a number of another provider before saving anything', async () => {
+    const agentId = await connect();
+    const refused = await api('POST', '/service/v1/calls', { ...callInput(agentId), from_number_id: '+918041234567' });
+    assert.equal(refused.json.error.code, 'NUMBER_REQUIRED');
+    assert.equal(await prisma.call.count(), 0);
   });
 
   it('gives up on an unconfirmed call after 30 minutes', async () => {
