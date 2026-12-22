@@ -5,7 +5,7 @@ import { type OmnidimService, ProviderApiError } from '../providers/omnidim/omni
 import type { OmnidimBulkCallPayload, OmnidimBulkContact, OmnidimBulkLine } from '../providers/omnidim/omnidim.types';
 import { logger } from '../utils/logger';
 import { queueDigicrmEvent } from './digicrmEvents';
-import { OmnidimAccountService, providerError, tenantOmnidim } from './omnidimAccount';
+import { OmnidimAccountService, omnidimNumberId, providerError, tenantOmnidim } from './omnidimAccount';
 import { sarvamVariables } from './sarvamCalls';
 import { SarvamAccountService } from './sarvamAccount';
 import { SarvamCampaigns } from './sarvamCampaign';
@@ -93,6 +93,7 @@ export class ServiceCampaignService {
     if (agent.provider === 'SARVAM') {
       await new SarvamAccountService(this.prisma).requireNumber(tenantId, input.fromNumberId);
     } else {
+      omnidimNumberId(input.fromNumberId);
       await tenantOmnidim(this.prisma, tenantId);
     }
     return this.prisma.callCampaign.upsert({

@@ -29,6 +29,12 @@ export async function tenantOmnidim(prisma: PrismaClient, tenantId: string): Pro
   return new OmnidimService(decrypt(credential.apiKey), credential.apiUrl?.trim() || config.providers.omnidim.apiUrl);
 }
 
+/** A Sarvam number must not reach OmniDimension, whose numbers have numeric ids. */
+export function omnidimNumberId(id: string): number {
+  if (!/^\d+$/.test(id)) throw createError('Choose an OmniDimension number for this agent', 409, 'NUMBER_REQUIRED');
+  return Number(id);
+}
+
 /** Turns a provider failure into an error the CRM can show as it is. */
 export function providerError(err: unknown, name = 'OmniDimension'): Error {
   if (err instanceof ProviderAuthError) {

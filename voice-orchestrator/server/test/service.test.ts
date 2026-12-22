@@ -236,6 +236,13 @@ describe('one call', () => {
     assert.equal(found.json.data.failure_reason, null);
   });
 
+  it('refuses a number of another provider before saving anything', async () => {
+    const agentId = await connect();
+    const refused = await api('POST', '/service/v1/calls', { ...callInput(agentId), from_number_id: '+918041234567' });
+    assert.equal(refused.json.error.code, 'NUMBER_REQUIRED');
+    assert.equal(await prisma.call.count(), 0);
+  });
+
   it('gives up on an unconfirmed call after 30 minutes', async () => {
     const agentId = await connect();
     overrides = [[/dispatch$/, () => ({ hangUp: true })]];

@@ -8,7 +8,7 @@ import type { OmnidimCallLogEntry } from '../providers/omnidim/omnidim.types';
 import { PostCallService } from '../postCall/postCall.service';
 import { logger } from '../utils/logger';
 import { queueDigicrmEvent } from './digicrmEvents';
-import { OmnidimAccountService, providerError, tenantOmnidim } from './omnidimAccount';
+import { OmnidimAccountService, omnidimNumberId, providerError, tenantOmnidim } from './omnidimAccount';
 import { handleSarvamWebhook, prepareSarvamCall, reconcileSarvamCalls, variablesMetadata } from './sarvamCalls';
 import { SarvamAccountService, sarvamError } from './sarvamAccount';
 import { PROVIDER_NAMES, providerKey, requireAgent } from './voiceAccount';
@@ -254,6 +254,7 @@ export class ServiceCallService {
     agent: Agent, input: { phone: string; fromNumberId?: string; context: Record<string, unknown> },
   ) {
     const omnidim = await tenantOmnidim(this.prisma, agent.tenantId);
+    const fromNumber = input.fromNumberId ? { from_number_id: omnidimNumberId(input.fromNumberId) } : {};
     return {
       variables: input.context,
       dial: async (callId: string): Promise<string | null> => {
@@ -261,7 +262,7 @@ export class ServiceCallService {
         const response = await omnidim.dispatchCall({
           agent_id: Number(agent.providerAgentId),
           to_number: input.phone,
-          ...(input.fromNumberId ? { from_number_id: Number(input.fromNumberId) } : {}),
+          ...fromNumber,
           call_context: input.context,
           metadata: { celiyo_call_id: callId },
         });
