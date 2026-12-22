@@ -9,6 +9,9 @@ import { PostCallService } from '../postCall/postCall.service';
 import { logger } from '../utils/logger';
 import { queueDigicrmEvent } from './digicrmEvents';
 import { OmnidimAccountService, providerError, tenantOmnidim } from './omnidimAccount';
+import { handleSarvamWebhook, prepareSarvamCall, reconcileSarvamCalls, variablesMetadata } from './sarvamCalls';
+import { SarvamAccountService, sarvamError } from './sarvamAccount';
+import { PROVIDER_NAMES, providerKey, requireAgent } from './voiceAccount';
 
 export const SOURCE = 'digicrm';
 
@@ -112,6 +115,7 @@ export function serializeCall(call: FullCall) {
   const unconfirmed = call.status === 'QUEUED' && call.failureReason !== null && !retrying;
   return {
     id: call.id,
+    provider: providerKey(call.provider),
     external_ref: call.externalRef,
     campaign_external_ref: call.campaign?.externalRef ?? null,
     status: unconfirmed ? 'unconfirmed' : retrying ? 'retrying' : call.status.toLowerCase(),
@@ -122,6 +126,8 @@ export function serializeCall(call: FullCall) {
     attempts: call.attempts,
     duration_seconds: call.duration,
     recording_url: call.recordingUrl,
+    /** Sarvam recordings have no link: they are read through GET /calls/:id/recording. */
+    has_recording: call.recordingUrl !== null || (call.provider === 'SARVAM' && call.providerLogId !== null),
     transcript: call.transcript,
     summary: call.summary,
     sentiment: call.sentiment,
@@ -144,6 +150,23 @@ export class ServiceCallService {
     });
     if (!call) throw createError('Call not found', 404, 'CALL_NOT_FOUND');
     return call;
+  }
+
+  /** The audio of a Sarvam call, which only the API key can open. Other recordings have a link. */
+  async recording(tenantId: string, id: string) {
+    const call = await this.find(tenantId, id);
+    if (call.provider !== 'SARVAM' || !call.providerLogId) {
+      throw createError('This call has no recording here', 404, 'RECORDING_NOT_FOUND');
+    }
+    const sarvam = await new SarvamAccountService(this.prisma).client(tenantId);
+    try {
+      return await sarvam.getRecording(call.agent.providerAgentId!, call.providerLogId);
+    } catch (err) {
+      if (err instanceof ProviderApiError && err.statusCode === 404) {
+        throw createError('Sarvam has no recording of this call', 404, 'RECORDING_NOT_FOUND');
+      }
+      throw sarvamError(err);
+    }
   }
 
   /** Calls changed after the cursor, oldest first. Lets the CRM catch up on events it missed. */
@@ -179,9 +202,11 @@ export class ServiceCallService {
     const existing = await this.prisma.call.findUnique({ where: unique, include: withRelations });
     if (existing) return existing;
 
-    const account = new OmnidimAccountService(this.prisma);
-    const agent = await account.requireAgent(tenantId, input.agentId);
-    const omnidim = await tenantOmnidim(this.prisma, tenantId);
+    const agent = await requireAgent(this.prisma, tenantId, input.agentId);
+    const provider = PROVIDER_NAMES[providerKey(agent.provider)];
+    const prepared = agent.provider === 'SARVAM'
+      ? await prepareSarvamCall(this.prisma, agent, input)
+      : await this.prepareOmnidimCall(agent, input);
 
     let call: Call;
     try {
@@ -191,9 +216,10 @@ export class ServiceCallService {
           ownerUserId: userId,
           agentId: agent.id,
           phone: input.phone,
-          provider: 'OMNIDIM',
+          provider: agent.provider,
           source: SOURCE,
           externalRef: input.externalRef,
+          metadata: variablesMetadata(prepared.variables),
         },
       });
     } catch (err) {
@@ -203,17 +229,8 @@ export class ServiceCallService {
       throw err;
     }
 
-    await account.ensureWebhook(omnidim, agent);
-
     try {
-      const response = await omnidim.dispatchCall({
-        agent_id: Number(agent.providerAgentId),
-        to_number: input.phone,
-        ...(input.fromNumberId ? { from_number_id: Number(input.fromNumberId) } : {}),
-        call_context: input.context,
-        metadata: { celiyo_call_id: call.id },
-      });
-      const requestId = providerId(response.requestId) ?? providerId(response.call_id) ?? providerId(response.id);
+      const requestId = await prepared.dial(call.id);
       // A fast result can arrive before this line runs, so only move a call that is still queued.
       await this.prisma.call.updateMany({
         where: { id: call.id, status: 'QUEUED' },
@@ -222,19 +239,44 @@ export class ServiceCallService {
       await this.prisma.call.update({ where: { id: call.id }, data: { providerCallId: requestId } });
     } catch (err) {
       const ambiguous = !(err instanceof ProviderAuthError) && !(err instanceof ProviderApiError && !err.ambiguous);
-      logger.warn({ err, callId: call.id, ambiguous }, 'Omnidim dispatch failed');
+      logger.warn({ err, callId: call.id, ambiguous }, 'The provider did not accept or confirm the call');
       await this.prisma.call.updateMany({
         where: { id: call.id, status: 'QUEUED' },
         data: ambiguous
-          ? { failureReason: 'OmniDimension did not confirm this call. Checking whether it was placed.' }
-          : { status: 'FAILED', outcome: 'failed', failureReason: providerError(err).message, endedAt: new Date() },
+          ? { failureReason: `${provider} did not confirm this call. Checking whether it was placed.` }
+          : { status: 'FAILED', outcome: 'failed', failureReason: providerError(err, provider).message, endedAt: new Date() },
       });
     }
     return this.find(tenantId, call.id);
   }
 
+  private async prepareOmnidimCall(
+    agent: Agent, input: { phone: string; fromNumberId?: string; context: Record<string, unknown> },
+  ) {
+    const omnidim = await tenantOmnidim(this.prisma, agent.tenantId);
+    return {
+      variables: input.context,
+      dial: async (callId: string): Promise<string | null> => {
+        await new OmnidimAccountService(this.prisma).ensureWebhook(omnidim, agent);
+        const response = await omnidim.dispatchCall({
+          agent_id: Number(agent.providerAgentId),
+          to_number: input.phone,
+          ...(input.fromNumberId ? { from_number_id: Number(input.fromNumberId) } : {}),
+          call_context: input.context,
+          metadata: { celiyo_call_id: callId },
+        });
+        return providerId(response.requestId) ?? providerId(response.call_id) ?? providerId(response.id);
+      },
+    };
+  }
+
   /** Handles a post-call webhook that arrived on this tenant's own URL. */
-  async handleWebhook(tenantId: string, payload: Record<string, unknown>): Promise<Call | null> {
+  async handleWebhook(
+    tenantId: string,
+    payload: Record<string, unknown>,
+    provider: 'OMNIDIM' | 'SARVAM' = 'OMNIDIM',
+  ): Promise<Call | null> {
+    if (provider === 'SARVAM') return handleSarvamWebhook(this.prisma, this, tenantId, SOURCE, payload);
     const data = normalizeOmnidimPostCall(payload);
     const outcome = data ? outcomeFromProvider(data.callStatus) : null;
     if (!data || !outcome) return null;
@@ -380,33 +422,20 @@ export class ServiceCallService {
 
     for (const calls of byAgent.values()) {
       const agent = calls[0]!.agent;
+      const provider = PROVIDER_NAMES[providerKey(agent.provider)];
       try {
-        const omnidim = await tenantOmnidim(this.prisma, agent.tenantId);
-        const waiting = new Map(calls.map((call) => [call.id, call]));
-        for (let page = 1; page <= 5 && waiting.size > 0; page++) {
-          const response = await omnidim.getCallLogs({ pageno: page, pagesize: 100, agentid: Number(agent.providerAgentId) });
-          const logs = response.call_log_data ?? [];
-          for (const entry of logs) {
-            const ref = callRefFromMetadata(entry['metadata']);
-            const requestId = providerId(entry['call_request_id']);
-            const call =
-              (ref ? waiting.get(ref) : undefined) ??
-              (requestId ? [...waiting.values()].find((c) => c.providerCallId === requestId) : undefined);
-            if (!call) continue;
-            waiting.delete(call.id);
-            await this.applyLog(call, entry);
-          }
-          if (logs.length < 100) break;
-        }
+        const missing = agent.provider === 'SARVAM'
+          ? await reconcileSarvamCalls(this.prisma, this, agent, calls, now)
+          : await this.reconcileOmnidim(agent, calls);
         // Not in the log: give up only after the provider has had plenty of time to list it.
-        for (const call of waiting.values()) {
+        for (const call of missing) {
           const limit = call.providerCallId ? minutesAgo(6 * 60) : minutesAgo(30);
           if (call.createdAt < limit) {
             await this.applyResult(call.id, {
               outcome: 'failed',
               failureReason: call.providerCallId
-                ? 'OmniDimension never reported how this call ended.'
-                : 'OmniDimension has no record of this call, so it was not placed.',
+                ? `${provider} never reported how this call ended.`
+                : `${provider} has no record of this call, so it was not placed.`,
             });
           }
         }
@@ -414,5 +443,27 @@ export class ServiceCallService {
         logger.warn({ err, agentId: agent.id }, 'Could not check open calls');
       }
     }
+  }
+
+  /** Returns the calls that OmniDimension's log does not list. */
+  private async reconcileOmnidim(agent: Agent, calls: Call[]): Promise<Call[]> {
+    const omnidim = await tenantOmnidim(this.prisma, agent.tenantId);
+    const waiting = new Map(calls.map((call) => [call.id, call]));
+    for (let page = 1; page <= 5 && waiting.size > 0; page++) {
+      const response = await omnidim.getCallLogs({ pageno: page, pagesize: 100, agentid: Number(agent.providerAgentId) });
+      const logs = response.call_log_data ?? [];
+      for (const entry of logs) {
+        const ref = callRefFromMetadata(entry['metadata']);
+        const requestId = providerId(entry['call_request_id']);
+        const call =
+          (ref ? waiting.get(ref) : undefined) ??
+          (requestId ? [...waiting.values()].find((c) => c.providerCallId === requestId) : undefined);
+        if (!call) continue;
+        waiting.delete(call.id);
+        await this.applyLog(call, entry);
+      }
+      if (logs.length < 100) break;
+    }
+    return [...waiting.values()];
   }
 }

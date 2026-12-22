@@ -183,7 +183,7 @@ describe('connecting OmniDimension', () => {
   it('lists numbers and imports a SIP trunk', async () => {
     await connect();
     const numbers = await api('GET', '/service/v1/numbers');
-    assert.deepEqual(numbers.json.data[0], { id: '9', phone_number: '+912000000000', name: 'Office', provider: null, agent_name: null });
+    assert.deepEqual(numbers.json.data[0], { id: '9', phone_number: '+912000000000', name: 'Office', agent_name: null, provider: 'omnidim', carrier: null, connection_id: null });
 
     overrides = [[/^POST \/phone_number\/import\/sip$/, () => ({ body: { success: true, id: 12 } })]];
     const sip = { phone_number: '+918000000000', sip_host: 'sip.telecmi.example', sip_trunk_name: 'telecmi', sip_password: 'secret' };

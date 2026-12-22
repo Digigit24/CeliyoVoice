@@ -11,6 +11,7 @@ export interface ResolvedCredentials {
 const DEFAULT_API_URLS: Record<VoiceProvider, string> = {
   OMNIDIM: 'https://backend.omnidim.io/api/v1',
   BOLNA: 'https://api.bolna.ai',
+  SARVAM: 'https://apps.sarvam.ai/api',
 };
 
 /**
@@ -82,6 +83,9 @@ export async function resolveCredentials(
     case 'BOLNA':
       envApiKey = config.providers.bolna.apiKey || undefined;
       envApiUrl = (config.providers.bolna.apiUrl || '').trim() || DEFAULT_API_URLS.BOLNA;
+      break;
+    case 'SARVAM':
+      envApiUrl = config.providers.sarvam.apiUrl;
       break;
   }
 

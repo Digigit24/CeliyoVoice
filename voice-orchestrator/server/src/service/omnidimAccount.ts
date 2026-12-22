@@ -30,15 +30,15 @@ export async function tenantOmnidim(prisma: PrismaClient, tenantId: string): Pro
 }
 
 /** Turns a provider failure into an error the CRM can show as it is. */
-export function providerError(err: unknown): Error {
+export function providerError(err: unknown, name = 'OmniDimension'): Error {
   if (err instanceof ProviderAuthError) {
-    return createError('OmniDimension refused the API key. Check the key in the AI calling setup.', 409, 'PROVIDER_AUTH');
+    return createError(`${name} refused the API key. Check the key in the AI calling setup.`, 409, 'PROVIDER_AUTH');
   }
   if (err instanceof ProviderApiError) {
     if (err.ambiguous) {
-      return createError('OmniDimension did not answer. Try again in a minute.', 409, 'PROVIDER_UNAVAILABLE');
+      return createError(`${name} did not answer. Try again in a minute.`, 409, 'PROVIDER_UNAVAILABLE');
     }
-    return createError(`OmniDimension: ${err.message}`, 409, 'PROVIDER_REJECTED');
+    return createError(`${name}: ${err.message}`, 409, 'PROVIDER_REJECTED');
   }
   return err as Error;
 }
@@ -46,26 +46,8 @@ export function providerError(err: unknown): Error {
 export class OmnidimAccountService {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async status(tenantId: string) {
-    const [credential, agents] = await Promise.all([
-      this.prisma.providerCredential.findUnique({
-        where: { tenantId_provider: { tenantId, provider: 'OMNIDIM' } },
-        select: { isActive: true, updatedAt: true },
-      }),
-      this.prisma.agent.count({ where: this.callableAgents(tenantId) }),
-    ]);
-    return {
-      provider: 'omnidim',
-      connected: credential?.isActive === true,
-      connected_at: credential?.isActive ? credential.updatedAt.toISOString() : null,
-      agent_count: agents,
-      /** False means results arrive a few minutes late, through the periodic check. */
-      instant_results: tenantWebhookUrl(tenantId) !== null,
-    };
-  }
-
   /** Checks the key with a free read before saving it, encrypted. */
-  async connect(tenantId: string, apiKey: string) {
+  async connect(tenantId: string, apiKey: string): Promise<void> {
     try {
       await new OmnidimService(apiKey, config.providers.omnidim.apiUrl).listAgents(1, 1);
     } catch (err) {
@@ -78,36 +60,10 @@ export class OmnidimAccountService {
       update: data,
     });
     clearProviderCache(tenantId, 'OMNIDIM');
-    return this.status(tenantId);
-  }
-
-  async disconnect(tenantId: string) {
-    await this.prisma.providerCredential.updateMany({
-      where: { tenantId, provider: 'OMNIDIM' },
-      data: { isActive: false },
-    });
-    clearProviderCache(tenantId, 'OMNIDIM');
-    return this.status(tenantId);
   }
 
   private callableAgents(tenantId: string): Prisma.AgentWhereInput {
     return { tenantId, provider: 'OMNIDIM', isActive: true, providerAgentId: { not: null } };
-  }
-
-  async listAgents(tenantId: string) {
-    const agents = await this.prisma.agent.findMany({
-      where: this.callableAgents(tenantId),
-      orderBy: { name: 'asc' },
-    });
-    return agents.map((agent) => ({
-      id: agent.id,
-      provider_agent_id: agent.providerAgentId,
-      name: agent.name,
-      language: agent.voiceLanguage,
-      call_type: agent.callType,
-      welcome_message: agent.welcomeMessage,
-      updated_at: agent.updatedAt.toISOString(),
-    }));
   }
 
   /** Copies agents from OmniDimension and makes sure each one reports its results back here. */
@@ -130,7 +86,6 @@ export class OmnidimAccountService {
         failed: result.failed.length,
         needs_publish: needsPublish,
         webhook_failed: webhookFailed,
-        agents: await this.listAgents(tenantId),
       };
     } catch (err) {
       throw providerError(err);

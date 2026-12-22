@@ -1,24 +1,29 @@
+import { pipeline } from 'node:stream/promises';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { createError } from '../api/middleware/errorHandler';
 import { serviceRateLimiter } from '../api/middleware/rateLimiter';
 import { defaultPrismaClient as prisma } from '../db/client';
 import { success } from '../utils/apiResponse';
-import { OmnidimAccountService } from './omnidimAccount';
+import { logger } from '../utils/logger';
 import { serviceAuth } from './service.auth';
 import { serializeCall, ServiceCallService } from './serviceCall.service';
 import { serializeCampaign, ServiceCampaignService } from './serviceCampaign.service';
+import { type ProviderKey, VoiceAccountService } from './voiceAccount';
 
 /** The API DigiCRM's backend uses. Every route is scoped to the tenant named in the signed token. */
 export const serviceRouter = Router();
 serviceRouter.use(serviceAuth, serviceRateLimiter);
 
-const account = new OmnidimAccountService(prisma);
+const account = new VoiceAccountService(prisma);
 const calls = new ServiceCallService(prisma);
 const campaigns = new ServiceCampaignService(prisma);
 
 const phone = z.string().regex(/^\+[1-9]\d{7,14}$/, 'Phone must be in international format, for example +919876543210');
-const numericId = z.string().regex(/^\d+$/, 'Unknown phone number');
+/** OmniDimension numbers have a numeric id; a Sarvam number is its own id. */
+const numberId = z.string().regex(/^(\d{1,20}|\+[1-9]\d{7,14})$/, 'Unknown phone number');
+const providerId = z.enum(['omnidim', 'sarvam']);
+const sarvamId = z.string().trim().min(1).max(200);
 const ref = z.string().min(1).max(100);
 const variables = z.record(z.union([z.string().max(2000), z.number(), z.boolean(), z.null()])).default({});
 
@@ -40,12 +45,27 @@ serviceRouter.get('/status', async (req, res) => {
 });
 
 serviceRouter.put('/provider', async (req, res) => {
-  const body = parse(z.object({ api_key: z.string().trim().min(8).max(500) }), req.body);
-  success(res, await account.connect(tenant(req), body.api_key));
+  const apiKey = z.string().trim().min(8).max(500);
+  const body = parse(
+    z.discriminatedUnion('provider', [
+      z.object({ provider: z.literal('omnidim'), api_key: apiKey }),
+      z.object({ provider: z.literal('sarvam'), api_key: apiKey, org_id: sarvamId, workspace_id: sarvamId }),
+    ]),
+    { provider: 'omnidim', ...(req.body as object) },
+  );
+  if (body.provider === 'sarvam') {
+    await account.sarvam.connect(tenant(req), {
+      apiKey: body.api_key, orgId: body.org_id, workspaceId: body.workspace_id,
+    });
+  } else {
+    await account.omnidim.connect(tenant(req), body.api_key);
+  }
+  success(res, await account.status(tenant(req)));
 });
 
 serviceRouter.delete('/provider', async (req, res) => {
-  success(res, await account.disconnect(tenant(req)));
+  const key: ProviderKey = parse(providerId.default('omnidim'), req.query['provider']);
+  success(res, await account.disconnect(tenant(req), key));
 });
 
 serviceRouter.get('/agents', async (req, res) => {
@@ -53,10 +73,47 @@ serviceRouter.get('/agents', async (req, res) => {
 });
 
 serviceRouter.post('/agents/sync', async (req, res) => {
-  success(res, await account.syncAgents(tenant(req), user(req)));
+  const result = await account.omnidim.syncAgents(tenant(req), user(req));
+  success(res, { ...result, agents: await account.listAgents(tenant(req)) });
+});
+
+const sarvamAgentSchema = z.object({
+  app_id: sarvamId,
+  version: z.number().int().min(1).max(1_000_000),
+  name: z.string().trim().min(1).max(200),
+  variables: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/)).max(50).default([]),
+});
+
+/** Adds a Sarvam agent, or changes one that has the same app_id. */
+serviceRouter.post('/agents', async (req, res) => {
+  const body = parse(sarvamAgentSchema, req.body);
+  await account.sarvam.saveAgent(tenant(req), user(req), {
+    appId: body.app_id, version: body.version, name: body.name, variables: body.variables,
+  });
+  success(res, await account.listAgents(tenant(req)), 201);
+});
+
+serviceRouter.delete('/agents/:id', async (req, res) => {
+  await account.sarvam.removeAgent(tenant(req), parse(z.string().uuid(), param(req, 'id')));
+  success(res, await account.listAgents(tenant(req)));
 });
 
 serviceRouter.get('/numbers', async (req, res) => {
+  success(res, await account.listNumbers(tenant(req)));
+});
+
+/** Adds a Sarvam number, or changes the connection of one already added. */
+serviceRouter.post('/numbers', async (req, res) => {
+  const body = parse(
+    z.object({ phone_number: phone, connection_id: sarvamId, name: z.string().trim().max(100).default('') }),
+    req.body,
+  );
+  await account.sarvam.saveNumber(tenant(req), body);
+  success(res, await account.listNumbers(tenant(req)), 201);
+});
+
+serviceRouter.delete('/numbers/:id', async (req, res) => {
+  await account.sarvam.removeNumber(tenant(req), parse(phone, param(req, 'id')));
   success(res, await account.listNumbers(tenant(req)));
 });
 
@@ -74,7 +131,7 @@ const sipSchema = z.object({
 });
 
 serviceRouter.post('/numbers/import-sip', async (req, res) => {
-  success(res, await account.importSipNumber(tenant(req), parse(sipSchema, req.body)), 201);
+  success(res, await account.omnidim.importSipNumber(tenant(req), parse(sipSchema, req.body)), 201);
 });
 
 serviceRouter.post('/numbers/:id/attach', async (req, res) => {
@@ -82,8 +139,8 @@ serviceRouter.post('/numbers/:id/attach', async (req, res) => {
     z.object({ agent_id: z.string().uuid(), direction: z.enum(['inbound', 'outbound']) }),
     req.body,
   );
-  const id = parse(numericId, param(req, 'id'));
-  success(res, await account.attachNumber(tenant(req), id, body.agent_id, body.direction));
+  const id = parse(z.string().regex(/^\d+$/, 'Only OmniDimension numbers can be attached here'), param(req, 'id'));
+  success(res, await account.omnidim.attachNumber(tenant(req), id, body.agent_id, body.direction));
 });
 
 serviceRouter.post('/calls', async (req, res) => {
@@ -92,7 +149,7 @@ serviceRouter.post('/calls', async (req, res) => {
       external_ref: ref,
       agent_id: z.string().uuid(),
       phone,
-      from_number_id: numericId.optional(),
+      from_number_id: numberId.optional(),
       context: variables,
     }),
     req.body,
@@ -124,13 +181,20 @@ serviceRouter.get('/calls/:id', async (req, res) => {
   success(res, serializeCall(await calls.find(tenant(req), param(req, 'id'))));
 });
 
+serviceRouter.get('/calls/:id/recording', async (req, res) => {
+  const { stream, length } = await calls.recording(tenant(req), param(req, 'id'));
+  res.setHeader('Content-Type', 'audio/wav');
+  if (length) res.setHeader('Content-Length', length);
+  await pipeline(stream, res).catch((err: unknown) => logger.warn({ err }, 'Recording stream stopped'));
+});
+
 serviceRouter.post('/campaigns', async (req, res) => {
   const body = parse(
     z.object({
       external_ref: ref,
       name: z.string().trim().min(1).max(150),
       agent_id: z.string().uuid(),
-      from_number_id: numericId,
+      from_number_id: numberId,
       concurrency: z.number().int().min(1).max(50).default(1),
       calling_hours: z
         .object({

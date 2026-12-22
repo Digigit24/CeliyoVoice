@@ -79,6 +79,7 @@ export async function ingestWebhook(
     payload['call_request_id'] ??
     payload['call_id'] ??
     payload['callId'] ??
+    payload['attempt_id'] ??
     null;
   const providerCallId =
     rawProviderCallId != null && typeof rawProviderCallId !== 'object'

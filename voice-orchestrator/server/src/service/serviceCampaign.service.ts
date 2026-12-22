@@ -6,7 +6,11 @@ import type { OmnidimBulkCallPayload, OmnidimBulkContact, OmnidimBulkLine } from
 import { logger } from '../utils/logger';
 import { queueDigicrmEvent } from './digicrmEvents';
 import { OmnidimAccountService, providerError, tenantOmnidim } from './omnidimAccount';
+import { sarvamVariables } from './sarvamCalls';
+import { SarvamAccountService } from './sarvamAccount';
+import { SarvamCampaigns } from './sarvamCampaign';
 import { callRefFromMetadata, outcomeFromProvider, providerId, ServiceCallService, SOURCE } from './serviceCall.service';
+import { PROVIDER_NAMES, providerKey, requireAgent } from './voiceAccount';
 
 export interface CallingHours {
   start: number;
@@ -58,22 +62,24 @@ export function isWithinCallingHours(hours: CallingHours, now = new Date()): boo
 }
 
 /** callingHours also carries the retry policy the draft is created with. */
-interface StoredSettings extends CallingHours {
+export interface StoredSettings extends CallingHours {
   retry?: RetryPolicy | null;
 }
 
 /**
- * Call campaigns on top of OmniDimension's own bulk dialler: it paces calls, retries and
+ * Call campaigns on top of the provider's own bulk dialler: it paces calls, retries and
  * pauses outside calling hours even when this server is down. Everything is prepared as a
- * draft first, so nothing is dialled before start().
+ * draft first, so nothing is dialled before start(). Sarvam's side is in sarvamCampaign.ts.
  */
 export class ServiceCampaignService {
   private readonly calls: ServiceCallService;
   private readonly account: OmnidimAccountService;
+  private readonly sarvam: SarvamCampaigns;
 
   constructor(private readonly prisma: PrismaClient) {
     this.calls = new ServiceCallService(prisma);
     this.account = new OmnidimAccountService(prisma);
+    this.sarvam = new SarvamCampaigns(prisma, this.calls, this);
   }
 
   async find(tenantId: string, id: string): Promise<CallCampaign> {
@@ -83,8 +89,12 @@ export class ServiceCampaignService {
   }
 
   async create(tenantId: string, userId: string, input: CampaignInput): Promise<CallCampaign> {
-    const agent = await this.account.requireAgent(tenantId, input.agentId);
-    await tenantOmnidim(this.prisma, tenantId);
+    const agent = await requireAgent(this.prisma, tenantId, input.agentId);
+    if (agent.provider === 'SARVAM') {
+      await new SarvamAccountService(this.prisma).requireNumber(tenantId, input.fromNumberId);
+    } else {
+      await tenantOmnidim(this.prisma, tenantId);
+    }
     return this.prisma.callCampaign.upsert({
       where: { tenantId_source_externalRef: { tenantId, source: SOURCE, externalRef: input.externalRef } },
       update: {},
@@ -92,7 +102,7 @@ export class ServiceCampaignService {
         tenantId,
         ownerUserId: userId,
         agentId: agent.id,
-        provider: 'OMNIDIM',
+        provider: agent.provider,
         source: SOURCE,
         externalRef: input.externalRef,
         name: input.name,
@@ -129,6 +139,9 @@ export class ServiceCampaignService {
       known.add(contact.externalRef);
       return true;
     });
+    const sarvamAgent = campaign.provider === 'SARVAM'
+      ? await requireAgent(this.prisma, tenantId, campaign.agentId)
+      : null;
     await this.prisma.call.createMany({
       data: fresh.map((contact) => ({
         tenantId,
@@ -136,11 +149,18 @@ export class ServiceCampaignService {
         agentId: campaign.agentId,
         campaignId: id,
         phone: contact.phone,
-        provider: 'OMNIDIM' as const,
+        provider: campaign.provider,
         source: SOURCE,
         externalRef: contact.externalRef,
+        ...(sarvamAgent ? { metadata: { variables: sarvamVariables(sarvamAgent, contact.variables) } } : {}),
       })),
     });
+
+    if (sarvamAgent) {
+      // Sarvam gets them when the campaign starts.
+      const saved = await this.prisma.call.count({ where: { campaignId: id, externalRef: { in: refs } } });
+      return { added: saved, rejected };
+    }
 
     try {
       const omnidim = await tenantOmnidim(this.prisma, tenantId);
@@ -221,7 +241,7 @@ export class ServiceCampaignService {
     first: Call,
     variables: Map<string, Record<string, unknown>>,
   ): Promise<string> {
-    const agent = await this.account.requireAgent(campaign.tenantId, campaign.agentId);
+    const agent = await requireAgent(this.prisma, campaign.tenantId, campaign.agentId);
     await this.account.ensureWebhook(omnidim, agent);
     const settings = campaign.callingHours as unknown as StoredSettings;
     const payload: OmnidimBulkCallPayload = {
@@ -269,6 +289,7 @@ export class ServiceCampaignService {
     const campaign = await this.find(tenantId, id);
     if (campaign.status === 'RUNNING') return campaign;
     if (campaign.status !== 'DRAFT') throw createError('This campaign has already been started', 409, 'CAMPAIGN_NOT_DRAFT');
+    if (campaign.provider === 'SARVAM') return this.sarvam.start(campaign);
     const ready = await this.prisma.call.count({ where: { campaignId: id, providerLineId: { not: null }, status: 'QUEUED' } });
     if (!campaign.providerCampaignId || ready === 0) {
       throw createError('This campaign has no contacts to call', 409, 'CAMPAIGN_EMPTY');
@@ -302,6 +323,10 @@ export class ServiceCampaignService {
     if (campaign.status === 'RUNNING') return campaign;
     if (campaign.status !== 'PAUSED') throw createError('Only a paused campaign can be resumed', 409, 'CAMPAIGN_NOT_PAUSED');
     const hours = this.requireCallingHours(campaign);
+    if (campaign.provider === 'SARVAM') {
+      await this.sarvam.act(campaign, 'resume');
+      return this.setStatus(id, 'RUNNING');
+    }
     try {
       const omnidim = await tenantOmnidim(this.prisma, tenantId);
       await omnidim.setBulkCallHours(campaign.providerCampaignId!, hours);
@@ -316,8 +341,12 @@ export class ServiceCampaignService {
   async cancel(tenantId: string, id: string): Promise<CallCampaign> {
     const campaign = await this.find(tenantId, id);
     if (campaign.status === 'CANCELLED' || campaign.status === 'COMPLETED') return campaign;
-    if (campaign.status === 'RUNNING') await this.stopDialling(campaign);
-    if (campaign.providerCampaignId && campaign.status !== 'DRAFT') {
+    if (campaign.provider === 'SARVAM') {
+      await this.sarvam.act(campaign, 'cancel');
+    } else if (campaign.status === 'RUNNING') {
+      await this.stopDialling(campaign);
+    }
+    if (campaign.provider === 'OMNIDIM' && campaign.providerCampaignId && campaign.status !== 'DRAFT') {
       try {
         const omnidim = await tenantOmnidim(this.prisma, tenantId);
         await omnidim.cancelBulkCall(campaign.providerCampaignId);
@@ -330,7 +359,7 @@ export class ServiceCampaignService {
     return this.setStatus(id, 'CANCELLED', { completedAt: new Date() });
   }
 
-  private requireCallingHours(campaign: CallCampaign): CallingHours {
+  requireCallingHours(campaign: CallCampaign): CallingHours {
     const hours = campaign.callingHours as unknown as StoredSettings;
     if (!isWithinCallingHours(hours)) {
       throw createError('It is outside this campaign\'s calling hours. Start it during calling hours.', 409, 'OUTSIDE_CALLING_HOURS');
@@ -339,6 +368,7 @@ export class ServiceCampaignService {
   }
 
   private async stopDialling(campaign: CallCampaign): Promise<void> {
+    if (campaign.provider === 'SARVAM') return this.sarvam.act(campaign, 'pause');
     const hours = campaign.callingHours as unknown as StoredSettings;
     try {
       const omnidim = await tenantOmnidim(this.prisma, campaign.tenantId);
@@ -359,7 +389,7 @@ export class ServiceCampaignService {
     }
   }
 
-  private async setStatus(
+  async setStatus(
     id: string,
     status: CallCampaign['status'],
     extra: Prisma.CallCampaignUncheckedUpdateInput = {},
@@ -369,7 +399,7 @@ export class ServiceCampaignService {
     return campaign;
   }
 
-  private async closeRemaining(campaignId: string, outcome: 'cancelled' | 'skipped', reason: string): Promise<void> {
+  async closeRemaining(campaignId: string, outcome: 'cancelled' | 'skipped', reason: string): Promise<void> {
     const open = { campaignId, status: { in: ['QUEUED' as const, 'RINGING' as const] } };
     const calls = await this.prisma.call.findMany({ where: open, select: { id: true } });
     await this.prisma.call.updateMany({
@@ -381,10 +411,12 @@ export class ServiceCampaignService {
 
   // ── Results ────────────────────────────────────────────────────────────────
 
-  /** Reads the campaign's current state from Omnidim. Runs periodically and on request. */
-  async sync(campaign: CallCampaign): Promise<CallCampaign> {
-    if (!campaign.providerCampaignId || !['RUNNING', 'PAUSED'].includes(campaign.status)) return campaign;
+  /** Reads the campaign's current state from the provider. Runs periodically and on request. */
+  async sync(campaign: CallCampaign, periodic = false): Promise<CallCampaign> {
+    if (!['RUNNING', 'PAUSED'].includes(campaign.status)) return campaign;
     try {
+      if (campaign.provider === 'SARVAM') return await this.sarvam.sync(campaign, periodic);
+      if (!campaign.providerCampaignId) return campaign;
       const omnidim = await tenantOmnidim(this.prisma, campaign.tenantId);
       const live = await omnidim.getBulkCallLiveStatus(campaign.providerCampaignId);
       const complete = await this.syncLines(omnidim, campaign);
@@ -397,7 +429,7 @@ export class ServiceCampaignService {
         data: { lastSyncedAt: new Date(), error: null },
       });
     } catch (err) {
-      const message = providerError(err).message;
+      const message = providerError(err, PROVIDER_NAMES[providerKey(campaign.provider)]).message;
       logger.warn({ err, campaignId: campaign.id }, 'Campaign sync failed');
       return this.prisma.callCampaign.update({ where: { id: campaign.id }, data: { error: message } });
     }
@@ -405,7 +437,7 @@ export class ServiceCampaignService {
 
   async syncOpenCampaigns(): Promise<void> {
     const open = await this.prisma.callCampaign.findMany({ where: { status: { in: ['RUNNING', 'PAUSED'] } } });
-    for (const campaign of open) await this.sync(campaign);
+    for (const campaign of open) await this.sync(campaign, true);
   }
 
   /** Returns false when it stopped early and the next run has to continue. */
