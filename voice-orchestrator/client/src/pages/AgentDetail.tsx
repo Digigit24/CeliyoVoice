@@ -265,7 +265,7 @@ const PROVIDER_COLORS: Record<string, string> = {
 // ── LLM model options (shared constant) ──────────────────────────────────────
 
 const LLM_MODELS: Record<string, string[]> = {
-  OPENAI: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo'],
+  OPENAI: ['gpt-6-luna', 'gpt-6.1-terra'],
   ANTHROPIC: ['claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001'],
   GOOGLE: [
     'gemini-2.5-pro',

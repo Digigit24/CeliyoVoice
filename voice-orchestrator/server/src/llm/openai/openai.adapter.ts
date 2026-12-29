@@ -14,6 +14,17 @@ import { createChildLogger } from '../../utils/logger';
 
 const log = createChildLogger({ component: 'openai-adapter' });
 
+/**
+ * GPT-6 rejects `max_tokens` and a custom temperature, and takes function tools on
+ * Chat Completions only with reasoning off.
+ */
+function samplingParams(model: string, request: LLMChatRequest) {
+  const maxTokens = request.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS;
+  return model.startsWith('gpt-6')
+    ? { max_completion_tokens: maxTokens, reasoning_effort: 'none' as const }
+    : { temperature: request.temperature, max_tokens: maxTokens };
+}
+
 export class OpenAIAdapter implements ILLMProvider {
   readonly providerType = 'OPENAI';
   private readonly client: OpenAI;
@@ -36,8 +47,7 @@ export class OpenAIAdapter implements ILLMProvider {
       model,
       messages,
       ...(tools && tools.length > 0 ? { tools } : {}),
-      temperature: request.temperature,
-      max_tokens: request.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS,
+      ...samplingParams(model, request),
     });
 
     const choice = response.choices[0]!;
@@ -66,8 +76,7 @@ export class OpenAIAdapter implements ILLMProvider {
       model,
       messages,
       ...(tools && tools.length > 0 ? { tools } : {}),
-      temperature: request.temperature,
-      max_tokens: request.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS,
+      ...samplingParams(model, request),
       stream: true,
       stream_options: { include_usage: true },
     });

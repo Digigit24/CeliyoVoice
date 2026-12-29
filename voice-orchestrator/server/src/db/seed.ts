@@ -161,13 +161,13 @@ async function seed(): Promise<void> {
       agentType: 'CHAT',
       typeConfig: {
         llmProvider: 'OPENAI',
-        llmModel: 'gpt-4o',
+        llmModel: 'gpt-6-luna',
         temperature: 0.3,
         maxTokens: 1024,
         streaming: true,
       },
       llmProvider: 'OPENAI',
-      llmModel: 'gpt-4o',
+      llmModel: 'gpt-6-luna',
       provider: 'OMNIDIM', // required field — not used for chat agents
       systemPrompt: 'You are a helpful FAQ chatbot for Acme Corp. Answer customer questions based on the knowledge base.',
       isActive: true,

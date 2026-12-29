@@ -1,5 +1,5 @@
 /** Default model used when none specified. */
-export const OPENAI_DEFAULT_MODEL = 'gpt-4o';
+export const OPENAI_DEFAULT_MODEL = 'gpt-6-luna';
 
 /** Default API base URL. */
 export const OPENAI_DEFAULT_API_URL = 'https://api.openai.com/v1';
