@@ -57,12 +57,12 @@ const emptyForm: CreateForm = {
   voiceModel: 'female',
   voiceLanguage: 'en',
   llmProvider: 'OPENAI',
-  llmModel: 'gpt-4o',
+  llmModel: 'gpt-6-luna',
   isActive: true,
 };
 
 const LLM_MODELS: Record<string, string[]> = {
-  OPENAI: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo'],
+  OPENAI: ['gpt-6-luna', 'gpt-6.1-terra'],
   ANTHROPIC: ['claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001'],
   GOOGLE: [
     'gemini-2.5-pro',
